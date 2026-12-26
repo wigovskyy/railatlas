@@ -1468,13 +1468,20 @@ function selectedRouteId() {
 }
 
 // Совпадающие участки разных маршрутов раздвигаем на экране в стороны, чтобы были видны все линии
-const LANE_NEAR = 5, LANE_GAP = 6, LANE_STEP = 5, LANE_CELL = 8;
+const LANE_NEAR = 5, LANE_GAP = 6, LANE_STEP = 5, LANE_CELL = 8, LANE_MINZ = 8;
+// Толщина линий маршрутов: на дальнем масштабе тоньше
+function routeWeight(on) {
+  let z = 10; try { z = map.getZoom(); } catch (e) { /* карта ещё не готова */ }
+  const b = z <= 5 ? 2 : z <= 6 ? 2.6 : z <= 7 ? 3.3 : z <= 8 ? 4 : 4.5;
+  return on ? b + 1.5 : b;
+}
 let laneBounds = null, laneZoom = -1;
 function laneOffsets() {
   const res = new Map();
   laneBounds = null;
   try {
     const z = map.getZoom(), bnd = map.getBounds().pad(0.6);
+    if (z < LANE_MINZ) { laneBounds = L.latLngBounds([-90, -540], [90, 540]); laneZoom = z; return res; }
     const per = [];
     for (const [id, r] of S.routes) {
       if (!routeVisible(r) || !allLines(r).length) continue;
@@ -1551,13 +1558,13 @@ function drawRoutes() {
     const dim = sel && sel !== id;
     const color = safeColor(r.color);
     const dash = r.status === 'planned' ? '8 8' : r.status === 'closed' ? '2 7' : null;
-    const lines = allLines(r); const shown = lanes.get(id) || lines;
-    const casing = L.polyline(shown, { color: bg, weight: sel === id ? 10 : 8, opacity: dim ? .3 : .95, interactive: false, lineCap: 'round' });
-    const line = L.polyline(shown, { color, weight: sel === id ? 6 : 4.5, opacity: dim ? .35 : 1, dashArray: dash, lineCap: 'round', lineJoin: 'round' });
+    const lines = allLines(r); const shown = lanes.get(id) || lines; const lw = routeWeight(sel === id), cw = lw + (lw < 4 ? 2 : 3.5);
+    const casing = L.polyline(shown, { color: bg, weight: cw, opacity: dim ? .3 : .95, interactive: false, lineCap: 'round' });
+    const line = L.polyline(shown, { color, weight: lw, opacity: dim ? .35 : 1, dashArray: dash, lineCap: 'round', lineJoin: 'round' });
     const hit = L.polyline(lines, { color: '#000', opacity: 0, weight: 18 });
     hit.bindTooltip(`${esc(r.name)}<small>${esc(r.country || '')} · ${num(r.lengthKm || pathLength(r.path) / 1000, 0)} км</small>`, { sticky: true, className: 'rt', direction: 'top', offset: [0, -8] });
-    hit.on('mouseover', () => { if (!S.mode) line.setStyle({ weight: 7 }); });
-    hit.on('mouseout', () => line.setStyle({ weight: sel === id ? 6 : 4.5 }));
+    hit.on('mouseover', () => { if (!S.mode) line.setStyle({ weight: lw + 1.5 }); });
+    hit.on('mouseout', () => line.setStyle({ weight: lw }));
     hit.on('click', (e) => { if (S.mode) return; L.DomEvent.stop(e); openView({ name: 'route', id }); });
     routeLayer.addLayer(casing); routeLayer.addLayer(line); routeLayer.addLayer(hit);
     routeLayers.set(id, line);
