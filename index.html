@@ -1467,8 +1467,83 @@ function selectedRouteId() {
   return null;
 }
 
+// Совпадающие участки разных маршрутов раздвигаем на экране в стороны, чтобы были видны все линии
+const LANE_NEAR = 5, LANE_GAP = 6, LANE_STEP = 5, LANE_CELL = 8;
+let laneBounds = null, laneZoom = -1;
+function laneOffsets() {
+  const res = new Map();
+  laneBounds = null;
+  try {
+    const z = map.getZoom(), bnd = map.getBounds().pad(0.6);
+    const per = [];
+    for (const [id, r] of S.routes) {
+      if (!routeVisible(r) || !allLines(r).length) continue;
+      if (S.draft && S.draft.id === id) continue;
+      const lines = allLines(r).map((l) => {
+        const pts = [];
+        let prev = null;
+        for (const ll of l) {
+          const p = map.project(ll, z), inb = bnd.contains(ll);
+          if (prev && (inb || prev.inb)) {
+            const k = Math.ceil(Math.hypot(p.x - prev.x, p.y - prev.y) / LANE_STEP);
+            for (let j = 1; j < k; j++) pts.push({ x: prev.x + (p.x - prev.x) * j / k, y: prev.y + (p.y - prev.y) * j / k, inb: true });
+          }
+          prev = { x: p.x, y: p.y, inb };
+          pts.push(prev);
+        }
+        return pts;
+      });
+      per.push({ id, src: allLines(r), lines });
+    }
+    const grid = new Map();
+    for (const it of per) for (const pts of it.lines) for (const p of pts) {
+      if (!p.inb) continue;
+      const key = Math.floor(p.x / LANE_CELL) + ',' + Math.floor(p.y / LANE_CELL);
+      let a = grid.get(key); if (!a) grid.set(key, a = []);
+      a.push(p.x, p.y, it.id);
+    }
+    const W = 3;
+    for (const it of per) {
+      let changed = false;
+      const out = it.lines.map((pts, li) => {
+        const n = pts.length, vx = new Float32Array(n), vy = new Float32Array(n);
+        let any = false;
+        for (let i = 0; i < n; i++) {
+          const p = pts[i];
+          if (!p.inb) continue;
+          const near = new Set(), cx = Math.floor(p.x / LANE_CELL), cy = Math.floor(p.y / LANE_CELL);
+          for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+            const a = grid.get(gx + ',' + gy); if (!a) continue;
+            for (let q = 0; q < a.length; q += 3) if (a[q + 2] !== it.id && Math.hypot(a[q] - p.x, a[q + 1] - p.y) < LANE_NEAR) near.add(a[q + 2]);
+          }
+          if (!near.size) continue;
+          const grp = [...near, it.id].sort(), off = (grp.indexOf(it.id) - (grp.length - 1) / 2) * LANE_GAP;
+          const a = pts[Math.max(i - 2, 0)], b = pts[Math.min(i + 2, n - 1)];
+          const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+          if (len < 1e-6) continue;
+          let nx = -dy / len, ny = dx / len;
+          if (nx < -1e-9 || (Math.abs(nx) <= 1e-9 && ny < 0)) { nx = -nx; ny = -ny; }
+          vx[i] = nx * off; vy[i] = ny * off; any = true;
+        }
+        if (!any) return it.src[li];
+        changed = true;
+        return pts.map((p, i) => {
+          let sx = 0, sy = 0, c = 0;
+          for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) { sx += vx[j]; sy += vy[j]; c++; }
+          const ll = map.unproject(L.point(p.x + sx / c, p.y + sy / c), z);
+          return [ll.lat, ll.lng];
+        });
+      });
+      if (changed) res.set(it.id, out);
+    }
+    laneBounds = bnd; laneZoom = z;
+  } catch (e) { res.clear(); laneBounds = null; }
+  return res;
+}
+map.on('moveend', () => { if (!laneBounds || map.getZoom() !== laneZoom || !laneBounds.contains(map.getBounds())) drawRoutes(); });
+
 function drawRoutes() {
-  routeLayer.clearLayers(); routeLayers.clear();
+  routeLayer.clearLayers(); routeLayers.clear(); const lanes = laneOffsets();
   const sel = selectedRouteId(); const bg = css('--surface');
   for (const [id, r] of S.routes) {
     if (!routeVisible(r) || !allLines(r).length) continue;
@@ -1476,9 +1551,9 @@ function drawRoutes() {
     const dim = sel && sel !== id;
     const color = safeColor(r.color);
     const dash = r.status === 'planned' ? '8 8' : r.status === 'closed' ? '2 7' : null;
-    const lines = allLines(r);
-    const casing = L.polyline(lines, { color: bg, weight: sel === id ? 10 : 8, opacity: dim ? .3 : .95, interactive: false, lineCap: 'round' });
-    const line = L.polyline(lines, { color, weight: sel === id ? 6 : 4.5, opacity: dim ? .35 : 1, dashArray: dash, lineCap: 'round', lineJoin: 'round' });
+    const lines = allLines(r); const shown = lanes.get(id) || lines;
+    const casing = L.polyline(shown, { color: bg, weight: sel === id ? 10 : 8, opacity: dim ? .3 : .95, interactive: false, lineCap: 'round' });
+    const line = L.polyline(shown, { color, weight: sel === id ? 6 : 4.5, opacity: dim ? .35 : 1, dashArray: dash, lineCap: 'round', lineJoin: 'round' });
     const hit = L.polyline(lines, { color: '#000', opacity: 0, weight: 18 });
     hit.bindTooltip(`${esc(r.name)}<small>${esc(r.country || '')} · ${num(r.lengthKm || pathLength(r.path) / 1000, 0)} км</small>`, { sticky: true, className: 'rt', direction: 'top', offset: [0, -8] });
     hit.on('mouseover', () => { if (!S.mode) line.setStyle({ weight: 7 }); });
