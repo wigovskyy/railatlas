@@ -1552,7 +1552,9 @@ map.on('moveend', () => { if (!laneBounds || map.getZoom() !== laneZoom || !lane
 function drawRoutes() {
   routeLayer.clearLayers(); routeLayers.clear(); const lanes = laneOffsets();
   const sel = selectedRouteId(); const bg = css('--surface');
-  for (const [id, r] of S.routes) {
+  // Линии игры TSW рисуем последними, чтобы при совпадении они были сверху
+  const ordered = [...S.routes].sort((a, b) => (a[1].game === 'TSW') - (b[1].game === 'TSW'));
+  for (const [id, r] of ordered) {
     if (!routeVisible(r) || !allLines(r).length) continue;
     if (S.draft && S.draft.id === id) continue;
     const dim = sel && sel !== id;
