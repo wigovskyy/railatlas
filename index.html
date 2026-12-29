@@ -1961,6 +1961,7 @@ $('#panel').addEventListener('click', async (e) => {
   else if (act === 'findObjects') findObjects(S.view.id);
   else if (act === 'wikiPoi') wikiFill([S.view.id], true);
   else if (act === 'wikiRoute') wikiFill(poisOfRoute(S.view.id).map((x) => x.id), false);
+  else if (act === 'finderSub') { const v = S.view, r = S.routes.get(v.id); v.subOn = !v.subOn; v.items = collectObjects(r, v.els || [], v.id, v.subOn); renderPanel(); }
   else if (act === 'finderAll' || act === 'finderNone') { S.view.items.forEach((o) => { o.checked = act === 'finderAll'; }); renderPanel(); }
   else if (act === 'finderAdd') addFound();
 });
@@ -2467,14 +2468,17 @@ out tags geom qt;`;
     for (const list of results) for (const el of list || []) els.set(el.type + el.id, el);
     const data = { elements: [...els.values()] };
     if (S.view.name !== 'finder' || S.view.id !== routeId) return;
-    S.view.items = collectObjects(r, data.elements || [], routeId);
+    S.view.els = data.elements || [];
+    S.view.items = collectObjects(r, S.view.els, routeId);
+    S.view.subCnt = S.view.items.subCnt; S.view.subOn = S.view.items.subOn;
     S.view.state = 'done';
   } catch (e) {
     S.view.state = 'error'; S.view.msg = e.blocked ? RAIL_BLOCKED_MSG : 'Сервер OpenStreetMap не ответил (' + (e.message || 'ошибка сети') + '). Попробуйте ещё раз через минуту.';
   }
   if (S.view.name === 'finder') renderPanel();
 }
-function collectObjects(r, els, routeId) {
+// withSub: true/false включает или отключает станции метро (station=subway, light_rail), null выбирает сам по числу таких станций у линии
+function collectObjects(r, els, routeId, withSub = null) {
   const nm = (t) => t['name:en'] || t.int_name || t.name || '';
   // У моста или туннеля в поле name стоит название железнодорожной линии, поэтому берём только собственное название
   const nmw = (t, isT) => { const k = isT ? 'tunnel:name' : 'bridge:name'; return t[k + ':en'] || t[k] || ''; };
@@ -2492,13 +2496,22 @@ function collectObjects(r, els, routeId) {
     if (!cen || cen.lat == null || cen.lon == null) continue;
     if (!isNd && !/^(station|halt)$/.test((el.tags && el.tags.railway) || '')) continue;
     const t = el.tags || {};
-    if (t.station === 'subway' || t.station === 'light_rail' || t.station === 'funicular') continue;
-    const c = routeChainage(r, [cen.lat, cen.lon]); if (!c || c.off > 350) continue;
+    // Станции метро стоят вплотную к путям, поэтому берём их только рядом с линией
+    const isSub = t.station === 'subway' || t.station === 'light_rail' || t.station === 'funicular';
+    if (isSub && withSub === false) continue;
+    const c = routeChainage(r, [cen.lat, cen.lon]); if (!c || c.off > (isSub ? 150 : 350)) continue;
     const type = t.railway === 'halt' ? 'halt' : 'station', name = nm(t);
-    const key = (name || el.id) + '';
+    const key = (name || el.id) + (isSub ? '|sub' : '');
     if (seenSt.has(key)) continue; seenSt.add(key);
-    out.push({ type, name: name || 'Станция без названия', lat: cen.lat, lng: cen.lon, km: c.along / 1000, line: c.line, link: 'https://www.openstreetmap.org/' + el.type + '/' + el.id, extra: t.ele ? { elevationM: numOrNull(t.ele) } : {} });
+    out.push({ type, name: name || 'Станция без названия', lat: cen.lat, lng: cen.lon, km: c.along / 1000, line: c.line, link: 'https://www.openstreetmap.org/' + el.type + '/' + el.id, extra: t.ele ? { elevationM: numOrNull(t.ele) } : {}, sub: isSub });
     fill(out[out.length - 1], near(cen.lat, cen.lon, ['station', 'halt'], 200));
+  }
+  // Метро включаем само, если таких станций у линии не меньше, чем обычных (так у линий метро; у обычной дороги через город метро не нужно)
+  const subCnt = out.filter((o) => o.sub).length, mainCnt = out.length - subCnt;
+  const subOn = withSub === null ? subCnt >= Math.max(3, mainCnt) : withSub;
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (!out[i].sub) continue;
+    if (!subOn || out.some((o) => !o.sub && o.name === out[i].name)) out.splice(i, 1);
   }
   // Туннели и мосты: соседние куски одного сооружения (и параллельные пути) объединяются
   const pieces = [];
@@ -2533,6 +2546,7 @@ function collectObjects(r, els, routeId) {
   }
   out.sort((a, b) => a.line - b.line || a.km - b.km);
   out.forEach((o) => { o.checked = !o.exists || o.attach; });
+  out.subCnt = subCnt; out.subOn = subOn;
   return out;
 }
 function finderView() {
@@ -2544,7 +2558,7 @@ function finderView() {
   const n = v.items.filter((o) => o.checked).length;
   const counts = {}; v.items.forEach((o) => { counts[o.type] = (counts[o.type] || 0) + 1; });
   return head + `<p class="hint">Найдено: ${Object.entries(counts).map(([k, c]) => `${TYPES[k].plural.toLowerCase()} ${c}`).join(', ')}. Уже отмеченные на карте сняты с выбора; объекты с другого маршрута по тому же пути выбраны: они только привяжутся к этому маршруту и не задвоятся.</p>
-    <div class="row" style="margin:8px 0"><button class="btn sm" data-act="finderAll" type="button">Выбрать все</button><button class="btn sm" data-act="finderNone" type="button">Снять все</button></div>
+    <div class="row" style="margin:8px 0"><button class="btn sm" data-act="finderAll" type="button">Выбрать все</button><button class="btn sm" data-act="finderNone" type="button">Снять все</button>${v.subCnt ? `<button class="btn sm" data-act="finderSub" type="button">Станции метро: ${v.subOn ? 'есть' : 'нет'}</button>` : ''}</div>
     <ul class="timeline" style="--rc:${safeColor(r && r.color)}">${v.items.map((o, i) => `<li><label class="item"><input type="checkbox" data-fi="${i}" ${o.checked ? 'checked' : ''} style="margin:0 0 0 1px;accent-color:${safeColor(r && r.color)}"><span class="nm">${esc(o.name)}<span class="sub">${smallIco(o.type).replace('class="ico"', 'class="ico" style="display:inline-grid;vertical-align:-4px;margin-right:4px;' + (o.type === 'station' || o.type === 'halt' ? '' : 'background:' + TYPES[o.type].color) + '"')}${esc(TYPES[o.type].label)}${o.line ? ' · ветка ' + o.line : ''}${o.extra.lengthM ? ' · ' + num(o.extra.lengthM) + ' м' : ''}${o.attach ? ' · уже на карте, привяжется к маршруту' : o.exists ? ' · уже на карте' : ''}</span></span><span class="km">км ${num(o.km, 1)}</span></label></li>`).join('')}</ul>
     <div class="actions"><button class="btn primary" data-act="finderAdd" type="button" ${n ? '' : 'disabled'}>Добавить выбранные (${n})</button></div>`;
 }
